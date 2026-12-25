@@ -994,6 +994,61 @@ extension LlamaServiceTests {
         #expect(produced <= cap)
     }
 
+    @Test("Repeating a prompt after a capped completion starts from the prompt again")
+    func testRepeatedPromptAfterCapRecomputesLogits() async throws {
+        // Given: a completion that stopped at the cap, so the last decoded token
+        // is a generated one and its logits predict the middle of the answer
+        let service = LlamaService(
+            modelUrl: .llama1B,
+            config: .init(batchSize: 256, maxTokenCount: 2048, useGPU: false)
+        )
+        let messages = [
+            LlamaChatMessage(role: .system, content: "You are a helpful assistant."),
+            LlamaChatMessage(role: .user, content: "Write a long paragraph about Mars to ensure many tokens are produced.")
+        ]
+        let cfg = LlamaSamplingConfig(temperature: 0, seed: 123, topK: 1)
+        func firstChunk(cap: Int32) async throws -> String? {
+            var chunks: [String] = []
+            for try await chunk in try await service.streamCompletion(
+                of: messages,
+                samplingConfig: cfg,
+                maxGenerationTokens: cap
+            ) {
+                chunks.append(chunk)
+            }
+            return chunks.first
+        }
+
+        // When: the same prompt is sent again on the same service
+        let first = try await firstChunk(cap: 8)
+        let second = try await firstChunk(cap: 8)
+
+        // Then: greedy sampling picks the same opening token both times
+        #expect(first != nil)
+        #expect(first == second)
+    }
+
+    @Test("Repeating a prompt after a natural stop does not return an empty completion")
+    func testRepeatedPromptAfterNaturalStopIsNotEmpty() async throws {
+        // Given: a short answer that ends on its own, leaving end-of-text logits behind
+        let service = LlamaService(
+            modelUrl: .llama1B,
+            config: .init(batchSize: 256, maxTokenCount: 512, useGPU: false)
+        )
+        let messages = [
+            LlamaChatMessage(role: .user, content: "Reply with only the capital city of France, one word, nothing else please.")
+        ]
+        let cfg = LlamaSamplingConfig(temperature: 0, seed: 123, topK: 1)
+
+        // When
+        let first = try await service.respond(to: messages, samplingConfig: cfg)
+        let second = try await service.respond(to: messages, samplingConfig: cfg)
+
+        // Then
+        #expect(!first.isEmpty)
+        #expect(!second.isEmpty)
+    }
+
     private func isCompleteJSON(_ text: String) -> Bool {
         // Check for complete JSON object
         if text.contains("}") {

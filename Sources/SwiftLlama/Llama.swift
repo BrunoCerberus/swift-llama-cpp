@@ -111,12 +111,19 @@ final actor Llama {
             throw LlamaError.contextSizeLimitExeeded
         }
 
-        if tokenList.starts(with: processedTokens) {
+        // Reuse at most all but the last prompt token. Sampling reads the logits of
+        // the last decoded token, so when the whole prompt is already cached that
+        // token has to be decoded again; otherwise the first sample would come from
+        // the logits left behind by the previous completion.
+        if processedTokens.count < tokenList.count && tokenList.starts(with: processedTokens) {
             print("### Using cached processing")
             try processPrompt(tokens: Array(tokenList[processedTokens.count...]), startIndex: processedTokens.count)
         } else {
             // Check if we can optimize by only clearing from the divergence point
-            let divergenceIndex = findDivergenceIndex(newTokenList: tokenList, processedTokens: processedTokens)
+            let divergenceIndex = min(
+                findDivergenceIndex(newTokenList: tokenList, processedTokens: processedTokens),
+                tokenList.count - 1
+            )
             
             if divergenceIndex > 0 && shouldUsePartialOptimization(divergenceIndex: divergenceIndex, totalProcessed: processedTokens.count) {
                 print("### Using partial optimization from position \(divergenceIndex)")
