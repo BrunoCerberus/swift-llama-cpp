@@ -19,6 +19,10 @@ final actor Llama {
     /// Tracks the current position in the token sequence during decoding.
     var currentTokenPosition: Int32 = 0
     var processedTokens: [llama_token] = []
+    /// Number of tokens generated so far in the current completion.
+    var generatedTokens: Int32 = 0
+    /// Per-completion generation limit; 0 = no cap (context limit only).
+    var maxGenerationTokens: Int32 = 0
 
     init(modelPath: String, config: LlamaConfig) throws {
         self.config = config
@@ -40,13 +44,10 @@ final actor Llama {
             throw LlamaError.couldNotInitializeContext
         }
 
-        let n_threads = ProcessInfo.processInfo.processorCount - 1
-        print("Using \(n_threads) threads")
-
         var contextParam = llama_context_default_params()
         contextParam.n_ctx = config.maxTokenCount
-        contextParam.n_threads       = 1 // UInt32(n_threads) its actually faster if less threads are doing work
-        contextParam.n_threads_batch = 1 // UInt32(n_threads)
+        contextParam.n_threads = config.nThreads
+        contextParam.n_threads_batch = config.nThreadsBatch
         contextParam.n_batch = config.batchSize
         contextParam.n_ubatch = config.batchSize
         contextParam.offload_kqv = true
@@ -88,6 +89,7 @@ final actor Llama {
     func loadStateData(_ data: Data) -> Bool { context.loadState(data) }
     func setThreads(nThreads: Int32, nThreadsBatch: Int32) { context.setThreads(nThreads: nThreads, nThreadsBatch: nThreadsBatch) }
     func getThreads() -> (Int32, Int32) { (context.nThreads(), context.nThreadsBatch()) }
+    func setMaxGenerationTokens(_ value: Int32) { maxGenerationTokens = value }
     func kvMinPosition() -> Int32 { context.memory.minPosition(for: 0) }
     func kvMaxPosition() -> Int32 { context.memory.maxPosition(for: 0) }
     func clearKV() { context.clearKVCache() }
@@ -101,6 +103,7 @@ final actor Llama {
     }
 
     private func initializeCompletion(text: String) throws {
+        generatedTokens = 0
         print("attempting to complete \"\(text)\"")
 
         let tokenList = model.tokenize(text: text, addBos: model.shouldAddBos(), special: true)
@@ -175,6 +178,9 @@ final actor Llama {
         if currentTokenPosition >= Int32(maxTokenCount) {
             return .endOfString
         }
+        if maxGenerationTokens > 0 && generatedTokens >= maxGenerationTokens {
+            return .endOfString
+        }
         let newTokenId = sampler.sample(context: context)
 
         if model.isEogToken(newTokenId) || currentTokenPosition >= Int32(maxTokenCount) {
@@ -186,6 +192,7 @@ final actor Llama {
         processedTokens.append(newTokenId)
 
         currentTokenPosition += 1
+        generatedTokens += 1
         try context.decode(batch: batch)
 
         return .token(model.piece(from: newTokenId))

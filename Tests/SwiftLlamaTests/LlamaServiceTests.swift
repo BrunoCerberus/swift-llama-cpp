@@ -903,7 +903,97 @@ extension LlamaServiceTests {
         // Then: should not exceed the configured maxTokenCount
         #expect(produced <= hardLimit)
     }
-    
+
+    @Test("Per-generation token cap limits generated chunks")
+    func testMaxGenerationTokensCapsGeneratedChunks() async throws {
+        // Given: a large context (no context-limit pressure) but a tight cap
+        let cap = 16
+        let service = LlamaService(
+            modelUrl: .llama1B,
+            config: .init(batchSize: 256, maxTokenCount: 2048, useGPU: false)
+        )
+        let messages = [
+            LlamaChatMessage(role: .system, content: "You are a helpful assistant."),
+            LlamaChatMessage(role: .user, content: "Write a long paragraph about Mars to ensure many tokens are produced.")
+        ]
+        let cfg = LlamaSamplingConfig(temperature: 0.7, seed: 123)
+
+        // When
+        let stream = try await service.streamCompletion(
+            of: messages,
+            samplingConfig: cfg,
+            maxGenerationTokens: Int32(cap)
+        )
+        var produced = 0
+        for try await _ in stream {
+            produced += 1
+            if produced > cap + 2 { break } // safety guard for the loop
+        }
+
+        // Then: generation stops at the cap, not at the context limit
+        #expect(produced > 0)
+        #expect(produced <= cap)
+    }
+
+    @Test("Token cap of zero disables the cap (backward compatibility)")
+    func testMaxGenerationTokensZeroDisablesCap() async throws {
+        // Given: default streamCompletion (no cap) is bounded only by the context
+        let hardLimit = 64
+        let service = LlamaService(
+            modelUrl: .llama1B,
+            config: .init(batchSize: 256, maxTokenCount: UInt32(hardLimit), useGPU: false)
+        )
+        let messages = [
+            LlamaChatMessage(role: .system, content: "You are a helpful assistant."),
+            LlamaChatMessage(role: .user, content: "Write a long paragraph about Mars to ensure many tokens are produced.")
+        ]
+        let cfg = LlamaSamplingConfig(temperature: 0.7, seed: 123)
+
+        // When
+        let stream = try await service.streamCompletion(of: messages, samplingConfig: cfg)
+        var produced = 0
+        for try await _ in stream {
+            produced += 1
+            if produced > hardLimit + 2 { break }
+        }
+
+        // Then: the context limit still bounds generation
+        #expect(produced <= hardLimit)
+    }
+
+    @Test("Token cap counts generated tokens only, not prompt tokens")
+    func testMaxGenerationTokensCountsGeneratedOnly() async throws {
+        // Given: a prompt long enough that a prompt-position-based cap would
+        // immediately stop; a generated-token-based cap still produces `cap` chunks.
+        let cap = 16
+        let service = LlamaService(
+            modelUrl: .llama1B,
+            config: .init(batchSize: 256, maxTokenCount: 2048, useGPU: false)
+        )
+        let longPrompt = String(repeating: "The quick brown fox jumps over the lazy dog. ", count: 20)
+        let messages = [
+            LlamaChatMessage(role: .system, content: "You are a helpful assistant."),
+            LlamaChatMessage(role: .user, content: longPrompt + " Write a sentence about cats.")
+        ]
+        let cfg = LlamaSamplingConfig(temperature: 0.7, seed: 123)
+
+        // When
+        let stream = try await service.streamCompletion(
+            of: messages,
+            samplingConfig: cfg,
+            maxGenerationTokens: Int32(cap)
+        )
+        var produced = 0
+        for try await _ in stream {
+            produced += 1
+            if produced > cap + 2 { break }
+        }
+
+        // Then: cap still applies to generated tokens despite the long prompt
+        #expect(produced > 0)
+        #expect(produced <= cap)
+    }
+
     private func isCompleteJSON(_ text: String) -> Bool {
         // Check for complete JSON object
         if text.contains("}") {

@@ -111,12 +111,17 @@ public final actor LlamaService {
         return try await streamCompletion(of: messages, samplingConfig: sampling)
     }
 
-    public func streamCompletion(of messages: [LlamaChatMessage], samplingConfig: LlamaSamplingConfig) async throws -> AsyncThrowingStream<String, Error> {
+    public func streamCompletion(
+        of messages: [LlamaChatMessage],
+        samplingConfig: LlamaSamplingConfig,
+        maxGenerationTokens: Int32 = 0,
+    ) async throws -> AsyncThrowingStream<String, Error> {
         guard !messages.isEmpty else { throw LlamaError.emptyMessageArray }
         let llama = try initializeLlamaIfNecessary()
         await stopCompletion()
         try await  llama.initializeCompletion(messages: messages)
         await llama.updateSamplingConfig(samplingConfig)
+        await llama.setMaxGenerationTokens(maxGenerationTokens)
 
         return AsyncThrowingStream { continuation in
             currentTask = Task {
